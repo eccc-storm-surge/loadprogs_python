@@ -8,10 +8,10 @@ import pandas as pd
 import pytz
 from functools import wraps
 
-from .constants import COLNAME_STID, COLNAME_TIME
+from .constants import COLNAME_STID, COLNAME_TIME, COLNAME_VALID_HOUR
 
 col_index_to_name_map = {
-    0: "valid_hour",
+    0: COLNAME_VALID_HOUR,
     1: COLNAME_STID,
     2: "latitude",
     3: "longitude",
@@ -40,7 +40,7 @@ def read_dat_augment(f):
     return wrapper
 
 @read_dat_augment
-def read_dat(fp: Path, date_format=r"%Y%m%d%H", tz=pytz.utc):
+def read_dat(fp: Path, date_format=r"%Y%m%d%H", tz=pytz.utc) -> pd.DataFrame:
     """
 
     Args:
