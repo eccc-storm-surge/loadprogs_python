@@ -8,6 +8,7 @@ import csv
 import numpy as np
 from loadprogs.util.match_io import read_dat, col_index_to_name_map
 from loadprogs.util import constants
+import sys
 
 
 def diff(p1: Path, p2: Path, p_res: Path):
@@ -26,13 +27,20 @@ def diff(p1: Path, p2: Path, p_res: Path):
             quoting=csv.QUOTE_NONE)
 
 
-def main():
-    out_dir = Path("data/loadprogs/SURGEMIP_TIDES/")
+def main(search_pattern="merged*.dat"):
+    """
+    dir1 - dir2 = dir3
+
+    cmd dir1 dir2 dir2
+    """
+    assert len(sys.argv) >= 4
+
+    out_dir = Path(sys.argv[3])
     out_dir.mkdir(exist_ok=True, parents=True)
 
-    inp_dir_twl = Path("data/loadprogs/SURGEMIP_TWL")
-    inp_dir_srg = Path("data/loadprogs/SURGEMIP_SURGE")
-    for twl in inp_dir_twl.glob("merged*.dat"):
+    inp_dir_twl = Path(sys.argv[1])
+    inp_dir_srg = Path(sys.argv[2])
+    for twl in inp_dir_twl.glob(search_pattern):
         srg = inp_dir_srg / twl.name
         tde = out_dir / twl.name
 
