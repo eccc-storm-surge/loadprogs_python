@@ -47,4 +47,8 @@ Notes
 
 1. Now can ingest CanHys observations feed.
 
+1. For `obs_datatype=txt`, set `read_n_processes` in the `[obs]` section to a
+   positive integer to use that many processes for concurrent file reads.
+   If omitted, Python's `ThreadPoolExecutor` default is used.
+
 1. The python version of the loadprogs works directly with the storm surge model outputs and not txt as is done in the MATLAB version at the moment.

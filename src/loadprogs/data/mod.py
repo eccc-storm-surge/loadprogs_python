@@ -218,7 +218,11 @@ def get_mod_timeseries_cfg(cfg, station_id_to_grid_indices, allow_missing=False,
 
     if cfg.mod_datatype == "point_txt":
         # point data in a single text file
-        return get_mod_timeseries_point_txt(cfg, memder_ids=member_ids)
+        return get_mod_timeseries_point_txt(cfg, member_ids=member_ids)
+    elif cfg.mod_datatype == "point_cdf":
+        # point data in a single cdf file
+        return get_mod_timeseries_point_cdf(cfg, member_ids=member_ids)
+    
 
     # fields from netcdf and standard files
     return get_mod_timeseries_field(
@@ -237,7 +241,63 @@ def get_mod_timeseries_cfg(cfg, station_id_to_grid_indices, allow_missing=False,
     )
 
 
-def get_mod_timeseries_point_txt(cfg, memder_ids=("",)) -> pd.DataFrame:
+
+def get_mod_timeseries_point_cdf(cfg, member_ids=("",)) -> pd.DataFrame:
+    """
+    reading model data from a single netcdf file containing data at tide gauge points
+    
+    returns pandas dataframe with the following columns
+    station_id, time, value, member_id, valid_hour
+    """
+
+    if len(member_ids) > 1:
+        raise NotImplementedError("Multiple member_ids are not supported for point_cdf data.")
+
+    logger.info("mod_datatype=point_cdf detected, expecting a single netcdf file with data at tide gauges")
+
+
+    nc_time_dim_name = "time"
+
+    def select_variables(dataset):
+        names = [cfg.mod_nomvar]
+        names.extend(name for name in (constants.COLNAME_STID, "valid_hour")
+                     if name in dataset.variables and name not in names)
+        selected = dataset[names]
+        extra_coords = [name for name in selected.coords
+                        if name not in selected.dims and name not in names]
+        return selected.drop_vars(extra_coords)
+
+    inp_files = list(cfg.mod_dir.glob("*.nc"))
+    with xarray.open_mfdataset(inp_files, concat_dim=nc_time_dim_name,
+                               combine="nested", data_vars="minimal",
+                               preprocess=select_variables) as dataset:
+        df = dataset.sortby(nc_time_dim_name).to_dataframe().reset_index()
+
+    df[nc_time_dim_name] = pd.to_datetime(df[nc_time_dim_name], utc=True)
+    beg_time = pd.to_datetime(cfg.beg_time_mod, utc=True)
+    end_time = pd.to_datetime(cfg.end_time_mod, utc=True)
+
+    df = df.loc[df[nc_time_dim_name] >= beg_time, :]
+    df = df.loc[df[nc_time_dim_name] < end_time, :]
+
+    df = df.rename(columns={cfg.mod_nomvar: f"mod_{member_ids[0]}"})
+
+    df["member_id"] = member_ids[0]
+
+    if "valid_hour" not in df.columns:
+        df["valid_hour"] = 0
+
+    
+    if constants.COLNAME_STID not in df.columns:
+        df[constants.COLNAME_STID] = [str(i) for i in range(len(df))]
+
+    df[constants.COLNAME_TORIGIN] = df[constants.COLNAME_TIME] - pd.to_timedelta(df["valid_hour"], unit="hours")
+
+    return df
+
+
+
+def get_mod_timeseries_point_txt(cfg, member_ids=("",)) -> pd.DataFrame:
     """
     reading model data from a single text file containing data at tide gauge points
     skip the first row and discard header names, assuming that the first column in the file is the 
@@ -296,7 +356,7 @@ def get_mod_timeseries_point_txt(cfg, memder_ids=("",)) -> pd.DataFrame:
 
         df["member_id"] = member_id
         df["valid_hour"] = 0
-        df[constants.COLNAME_TORIGIN] = df[constants.COLNAME_TIME] - pd.TimedeltaIndex(data=df["valid_hour"], unit="hours")
+        df[constants.COLNAME_TORIGIN] = df[constants.COLNAME_TIME] - pd.to_timedelta(df["valid_hour"], unit="hours")
         df_list.append(df)
 
     return pd.concat(df_list, axis="index")
@@ -401,30 +461,37 @@ def get_mod_timeseries_field(mod_data_path: Path,
     read_data_files_cached = memory.cache(read_data_files)
 
     # read actual data in parallel
+    read_results: list[pd.DataFrame]
     if not debug:
         with Parallel(n_jobs=nprocs, verbose=10) as parallel:
-            df_list = parallel(delayed(read_data_files_cached)(mod_nomvar=mod_nomvar,
-                                                               mod_typvar=mod_typvar, 
-                                                               mod_ip1=mod_ip1, **inp) for inp in input_list)
+            delayed_gen = (delayed(read_data_files_cached)(mod_nomvar=mod_nomvar,
+                                                           mod_typvar=mod_typvar,
+                                                           mod_ip1=mod_ip1, **inp) for inp in input_list)
+            read_results = list(parallel(delayed_gen))
     else:
-        df_list = [read_data_files(mod_nomvar=mod_nomvar,
-                                   mod_typvar=mod_typvar,
-                                   mod_ip1=mod_ip1, **inp) for inp in input_list]
+        read_results = [read_data_files(mod_nomvar=mod_nomvar,
+                                        mod_typvar=mod_typvar,
+                                        mod_ip1=mod_ip1, **inp) for inp in input_list]
 
     # combine the model data for all experiments and members into a single dataframe
-    df = pd.concat(df_list, axis=0)
+    if not read_results:
+        return pd.DataFrame(columns=[constants.COLNAME_TIME, "valid_hour", "station_id",
+                                     *[f"mod_{member_id}" for member_id in member_ids],
+                                     constants.COLNAME_TORIGIN])
+
+    df: pd.DataFrame = pd.concat(read_results, axis=0)
     logger.info("\n Mod dataframe: \n %s", df.head())
 
-    df_list = []
+    member_frames: list[pd.DataFrame] = []
     for member_id, group in df.groupby("member_id"):
         group = group.set_index(["time", "valid_hour", "station_id"])
         group.rename({"value": f"mod_{member_id}"}, axis=1, inplace=True)
         group.drop("member_id", axis=1, inplace=True)
 
         logger.debug(len(group))
-        df_list.append(group)
+        member_frames.append(group)
 
-    df = pd.concat(df_list, axis=1)
+    df = pd.concat(member_frames, axis=1)
 
     logger.debug("\n %s \n", df.head())
     logger.debug("column names")
