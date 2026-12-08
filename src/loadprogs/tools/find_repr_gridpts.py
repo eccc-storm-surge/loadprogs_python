@@ -248,6 +248,7 @@ def work(cmd_args: argparse.Namespace):
     config.station_info = cmd_args.obs_index_in
     config.obs_dir = cmd_args.obs_dir
     config.obs_datatype = "txt"
+    config.obs_read_n_processes = None
     config.obs_do_filtering = False
     config.beg_time_obs = cmd_args.beg_time
     config.end_time_obs = cmd_args.end_time

@@ -257,6 +257,10 @@ def parse_config_settings(config_path, cfg_overrides: dict | None = None) -> Nam
     o = BaseConv(obs_config, cfg_overrides)
 
     _config.obs_datatype = o.get(OptionNames.obs.OBS_DATATYPE, fallback="txt")
+    _config.obs_read_n_processes = o.int(OptionNames.obs.READ_N_PROCESSES, required=False)
+    value = _config.obs_read_n_processes
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+        raise ValueError("obs read_n_processes must be a positive integer")
 
     # remove mean for the (beg_time_obs-end_time_obs) period
     _config.obs_remove_mean = o.bool(OptionNames.obs.OBS_REMOVE_MEAN, fallback=False)

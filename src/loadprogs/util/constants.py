@@ -16,6 +16,7 @@ class OptionNames(object):
     
     class obs(object):
         OBS_DATATYPE = "obs_datatype"
+        READ_N_PROCESSES = "read_n_processes"
         OBS_BEG_DATE = "datestart_obs"
         OBS_END_DATE = "dateend_obs"
         OBS_VARIABLE_ID = "variable_id" # for canhys to select needed variables from dataset
@@ -134,6 +135,7 @@ def get_help():
         }, 
         "obs": {
             OptionNames.obs.OBS_DATATYPE: "Type of observation files, possible values: txt (default), sqlite",
+            OptionNames.obs.READ_N_PROCESSES: "Positive number of processes for reading txt observations; defaults to Python's thread pool",
             OptionNames.obs.OBS_BEG_DATE: r"Start date of observation data in format %Y%m%d%H, inclusive",
             OptionNames.obs.OBS_END_DATE: r"End date of observation data in format %Y%m%d%H, inclusive",
             OptionNames.obs.OBS_PERFORM_QC: "true/false preform quality control or not on observations",
