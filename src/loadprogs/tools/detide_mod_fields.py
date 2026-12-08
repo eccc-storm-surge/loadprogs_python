@@ -101,6 +101,9 @@ def read_cmd_args():
     parser.add_argument("--rayleigh", required=False, default=0.9, type=float,
                         help="rayleigh parameter for detiding")
 
+    parser.add_argument("--trend", action="store_true",
+                        help="include a linear trend in the UTide fit (default: disabled)")
+
 
     parser.add_argument("--nworkers_per_job", required=False, default=60, type=int,
                         help="number of dask workers for processing per job")
@@ -141,8 +144,11 @@ def read_cmd_args():
 
     args = parser.parse_args()
 
-    assert isinstance(args.inp_dir, Path)
-    assert isinstance(args.out_dir, Path)
+    if args.input_file_type == "nc_onefile":
+        if args.input_file_path is None:
+            parser.error("--input_file_path is required for nc_onefile")
+    elif args.inp_dir is None:
+        parser.error("--inp_dir is required for fst and nc")
 
     print(args)
     return args
@@ -159,7 +165,7 @@ def bunch_to_frame(b, i=0, j=0):
                                  if isinstance(v, np.ndarray) and len(v) == len(b["name"])})
 
 
-    additional_columns = ["aux", "mean", "slope"]
+    additional_columns = ["aux", "mean"] + (["slope"] if "slope" in b else [])
     for c in additional_columns:
         df[c] = [b[c]] * len(b["name"])
 
@@ -179,7 +185,7 @@ def strap_bunch(b, i=0, j=0):
     d: dict = {k: v for k, v in b.items() 
              if isinstance(v, np.ndarray) and len(v) == nconstit}
     
-    additional_columns = ["aux", "mean", "slope"]
+    additional_columns = ["aux", "mean"] + (["slope"] if "slope" in b else [])
     for c in additional_columns:
         d[c] = b[c]
 
@@ -198,7 +204,7 @@ def bunch_to_table(b, i=0, j=0):
 
 
     
-    additional_columns = ["aux", "mean", "slope"]
+    additional_columns = ["aux", "mean"] + (["slope"] if "slope" in b else [])
     for c in additional_columns:
         d[c] = [b[c]] * nrows
 
@@ -431,7 +437,7 @@ def read_data(args):
         raise ValueError(f"Unknown : {args.input_file_type = }")
 
 
-def utide_wrap(t, u, lat, rayleigh, verbose=False, noop=False):
+def utide_wrap(t, u, lat, rayleigh, verbose=False, noop=False, trend=False):
     """
     wrapper to utide, detide 1D timeseries u at lat
 
@@ -442,20 +448,19 @@ def utide_wrap(t, u, lat, rayleigh, verbose=False, noop=False):
         rayleigh (_type_, optional): _description_. Defaults to None.
         verbose (bool, optional): _description_. Defaults to False.
         noop (bool, optional): _description_. Defaults to False.
+        trend (bool, optional): Include a linear trend in the fit. Defaults to False.
 
     Returns:
         np.ndarray: tide timeseries from u
     """
     if noop:
         return u
-    lat = 1e-6 if lat == 0 else lat
-    lat = float(lat)
-    coef = utide.solve(t=t, u=u - u.mean(), lat=lat, Rayleigh_min=rayleigh, verbose=verbose)
+    coef = utide_solve(t, u, lat, rayleigh, verbose=verbose, trend=trend)
     return utide.reconstruct(t, coef=coef, verbose=verbose).h
 
 
 
-def utide_solve(t, u, lat, rayleigh, verbose=False) -> dict:
+def utide_solve(t, u, lat, rayleigh, verbose=False, trend=False) -> dict:
     """
     return tide coefficients
     """
@@ -464,7 +469,7 @@ def utide_solve(t, u, lat, rayleigh, verbose=False) -> dict:
     anomaly = u - u.mean()
 
     return utide.solve(t=t, u=anomaly, 
-                        lat=lat, Rayleigh_min=rayleigh, verbose=verbose)
+                        lat=lat, Rayleigh_min=rayleigh, verbose=verbose, trend=trend)
 
 
 def utide_reconstruct(t, coef: dict) -> np.ndarray:
@@ -515,7 +520,7 @@ def compute_coefs_for_block(
         ssh_name: str,                     
         lat_name: str, 
         t_name: str, 
-        rayleigh=0.9) -> pyarrow.Table | None:
+        rayleigh=0.9, trend=False) -> pyarrow.Table | None:
     """
     assuming shapes time,i,j
     returns:
@@ -564,7 +569,8 @@ def compute_coefs_for_block(
             dict_all: dict[str, list] | None = None
             for i, j in zip(i_arr, j_arr):
                 time_series = np.ascontiguousarray(vals[:, i, j])
-                bunch = utide_solve(t, time_series, lats[i, j], rayleigh=rayleigh)
+                bunch = utide_solve(t, time_series, lats[i, j], rayleigh=rayleigh,
+                                    trend=trend)
                 
                 d = strap_bunch(bunch, i + i_offset, j + j_offset)
 
@@ -731,7 +737,8 @@ def compute_tide_coefficients(client, chunked_store, args):
                             ssh_name=args.twl_nomvar,                
                             lat_name=args.lat_nomvar, 
                             t_name=args.time_dim_name,
-                            rayleigh=args.rayleigh)
+                            rayleigh=args.rayleigh,
+                            trend=getattr(args, "trend", False))
 
     futures = client.map(compute_inj, chunk_slices)
     ac = as_completed(futures)
@@ -940,8 +947,7 @@ def test():
 
 
 if __name__ == "__main__":
-    run_test = True
-    if run_test:
-        test()
-    else:
+    if len(sys.argv) > 1:
         main()
+    else:
+        test()

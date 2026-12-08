@@ -39,6 +39,7 @@ def setup_worker_env():
 setup_worker_env()
 
 import os
+import sys
 from pathlib import Path
 import time
 import argparse
@@ -72,6 +73,8 @@ EXEC_START_TIME = time.perf_counter()
 import dask
 from distributed import WorkerPlugin
 
+DEFAULT_MIN_FREQUENCY_CPH = 0.0005
+
 
 # 2. REDIRECT THE SPILLER (Breaks the /dev/shm RAM-disk loop)
 # Point this to your HPC's true physical scratch space (usually /tmp or /scratch)
@@ -91,7 +94,7 @@ def read_cmd_args() -> argparse.Namespace:
                         help="path to the input directory, files containing SSH")
 
     parser.add_argument("--inp_filetype", required=False, default="fst", type=str,
-                            help="type of the input files", choices=["fst, nc"])
+                            help="type of the input files", choices=["fst", "nc"])
     
 
     parser.add_argument("--inp_file_suffix", required=False, default="", type=str,
@@ -107,6 +110,10 @@ def read_cmd_args() -> argparse.Namespace:
     parser.add_argument("--tide_coef_file", required=True, type=Path,
                         help="path to the parquet file containing tide coefficients from utide")
 
+    parser.add_argument("--min_frequency_cph", type=float, default=DEFAULT_MIN_FREQUENCY_CPH,
+                        help="minimum constituent frequency to be used in tide " \
+                        "reconstruction in cycles per hour (default: 0.0005)")
+
 
     parser.add_argument("--out_dir", required=True, type=Path,
                         help="path to the output directory")
@@ -119,10 +126,10 @@ def read_cmd_args() -> argparse.Namespace:
                         help="Type of the ouptut files")
 
 
-    parser.add_argument("--walltime_minutes", required=False, default=150,
+    parser.add_argument("--walltime_minutes", required=False, type=int, default=150,
                         help="Maximum time the script is allowed to run")
 
-    parser.add_argument("--atomic_work_minutes", required=False, default=30,
+    parser.add_argument("--atomic_work_minutes", required=False, type=int, default=30,
                         help="minutes required to execute a meaningful chunk of work")
 
     
@@ -154,11 +161,13 @@ def read_coef_table_meta(pth: Path) -> pq.FileMetaData:
 
 
 
-def reconstruct(tide_coef_pth: Path, r, t_beg, t_end, freq):
+def reconstruct(tide_coef_pth: Path, r, t_beg, t_end, freq,
+                min_frequency_cph=DEFAULT_MIN_FREQUENCY_CPH):
     """
     Args:
         t_beg, t_end: inclusive time period limits
         freq: time step required
+        min_frequency_cph: minimum constituent frequency in cycles per hour, inclusive
         tide_coef_file: path to the parquet file with tide coefficients
         r (tuple): (i_beg, i_end) - spatial chunk, i_beg - start index of a slice, i_end - end index of a slice non-inclusive
     """
@@ -178,9 +187,21 @@ def reconstruct(tide_coef_pth: Path, r, t_beg, t_end, freq):
     bunch_inp = tb[column_name].to_numpy(zero_copy_only=False)
     t = pd.date_range(t_beg, t_end, freq=freq, inclusive="both")
 
-    return [
-        utide.reconstruct(t, b, verbose=False).h for b in bunch_inp
-    ]
+    results = []
+    for b in bunch_inp:
+        keep = b["aux"]["frq"] >= min_frequency_cph
+        filtered = {
+            key: value[keep] if isinstance(value, np.ndarray) and value.ndim == 1
+            and len(value) == len(keep) else value
+            for key, value in b.items()
+        }
+        filtered["aux"] = {
+            **b["aux"],
+            "frq": b["aux"]["frq"][keep],
+            "lind": b["aux"]["lind"][keep],
+        }
+        results.append(utide.reconstruct(t, filtered, verbose=False).h)
+    return results
 
 
 
@@ -236,7 +257,8 @@ def compute_tide_surge(f_inp: Path,
     lazy_reconstruct = delayed(reconstruct)
     # 2. Build a list of lazy pointers. This is INSTANT and does not block.
     lazy_chunks = [
-        lazy_reconstruct(args.tide_coef_file, r, t[0], t[-1], freq) 
+        lazy_reconstruct(args.tide_coef_file, r, t[0], t[-1], freq,
+                         getattr(args, "min_frequency_cph", DEFAULT_MIN_FREQUENCY_CPH))
         for r in batch_ranges
     ]
 
@@ -357,10 +379,10 @@ def get_client(args=None):
         threads_per_worker = 1
         total_memory = "700GB"
     else:
-        nnodes = args.nnodes
-        total_cpu_per_node = args.total_cpu_per_node
-        threads_per_worker = args.threads_per_worker
-        total_memory = args.total_memory
+        nnodes = getattr(args, "nnodes", 5)
+        total_cpu_per_node = getattr(args, "total_cpu_per_node", 256)
+        threads_per_worker = getattr(args, "threads_per_worker", 1)
+        total_memory = getattr(args, "total_memory", "700GB")
     
     cluster = PBSCluster(
         cores=total_cpu_per_node,                     # Total CPU requested per PBS job
@@ -471,8 +493,7 @@ def test():
 
 
 if __name__ == "__main__":
-    run_test = True
-    if run_test:
-        test()
-    else:
+    if len(sys.argv) > 1:
         main()
+    else:
+        test()
