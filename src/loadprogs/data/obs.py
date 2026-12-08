@@ -1,4 +1,6 @@
 import re
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+import multiprocessing
 from collections import defaultdict
 from datetime import datetime, timezone
 import sqlite3
@@ -737,79 +739,122 @@ def load_station_data_from_canhys_dir(station_records, config):
     return real_ids_to_dfs
 
 
-def load_station_data_from_txt_dir(station_records, config):
-    real_ids_to_dfs = {}
+def load_obs_dat_file(inp_file: Path) -> pd.DataFrame:
+    """Read an observation .dat file into a time/twl DataFrame."""
+    try:
+        df = pd.read_csv(inp_file, header=None, sep=r"\s+")
+        logger.debug("raw obs data from %s :\n%s\n", inp_file, df.head())
 
+        # Some observation files contain a separate timestamp column followed
+        # by the value, while others contain year/month/day/hour/minute fields
+        # followed by the value.
+        if len(df.columns) >= 2:
+            columns = df.shape[1]
 
-    for inp_file in config.obs_dir.iterdir():
-        if not inp_file.is_file():
-            continue
-
-        if not inp_file.name.endswith(".dat"):
-            continue
-
-        inp_file_st_id = inp_file.name[1:-4]
-
-        if inp_file_st_id not in station_records:
-            logger.info(f"{inp_file_st_id} is not found in {config.station_info} file.")
-            continue
-
-        logger.info(f"Start parsing {inp_file} ...")
-        try:
-
-            df = pd.read_csv(inp_file, header=None, sep=r"\s+")            
-            logger.info("raw obs data from %s :\n%s\n", inp_file, df.head())
-
-            twl_column_id = 5
-
-            # preferred format
-            if len(df.columns) == 2:
-
-                
+            if columns == 2:
                 twl_column_id = 1
                 supported_time_formats = [
                     r"%Y %m %d %H %M %S",
-                    r"%Y %m %d %H %M"
+                    r"%Y %m %d %H %M",
+                    r"%Y/%m/%d %H:%M",
                 ]
 
                 def __parse_time(tok):
-                    t = None
+                    tok = str(tok).strip()
                     for fmt in supported_time_formats:
                         try:
-                            t = datetime.strptime(tok, fmt)
-                            return t
+                            parsed = datetime.strptime(tok, fmt)
+                            return pd.Timestamp(parsed).tz_localize(timezone.utc)
                         except ValueError:
                             pass
-                    if t is None:
-                        raise ValueError(f"Could not parse {tok}, "
-                                         f"supported date-time formats: {supported_time_formats}")
-
+                    raise ValueError(
+                        f"Could not parse {tok}, supported date-time formats: "
+                        f"{supported_time_formats}"
+                    )
 
                 df["time"] = df[0].map(__parse_time)
-            else:
-                # df["time"] = df.apply(lambda row: datetime(*[int(row[i]) for i in range(twl_column_id)]), axis="columns")
+            elif columns == 6:
+                twl_column_id = 5
                 fields = ["year", "month", "day", "hour", "minute"]
-                df["time"] = [pd.Timestamp(**dict(zip(fields, f))) for f in zip(*[df[i] for i in range(twl_column_id)])]
+                df["time"] = [
+                    pd.Timestamp(**dict(zip(fields, values)))
+                    for values in df.loc[:, range(5)].itertuples(index=False, name=None)
+                ]
                 df["time"] = df["time"].dt.tz_localize(timezone.utc)
-                
-                # df["time"] = df.apply(lambda row: datetime(*[int(row[i]) for i in range(twl_column_id)]), axis="columns")
+            else:
+                raise ValueError(f"Unsupported observation format with {columns} columns")
+
             df.rename({twl_column_id: "twl"}, inplace=True, axis="columns")
-            df = df.loc[:, ["time", "twl"]]
-            crit = (df["time"] >= config.beg_time_obs) & (df["time"] <= config.end_time_obs)
-            df = df.loc[crit, :]
-            print(df.head())
+            return df.loc[:, ["time", "twl"]]
 
-        except ValueError:
-            df = pd.read_csv(inp_file,
-                             converters={0: lambda f: datetime.strptime(f, "%Y/%m/%d %H:%M")},
-                             header=None,
-                             skiprows=8,
-                             names=["time", "twl"],
-                             usecols=[0, 1])
+        raise ValueError("Observation file does not contain a value column")
 
-        real_ids_to_dfs[inp_file_st_id] = df
+    except (ValueError, pd.errors.ParserError):
+        return pd.read_csv(
+            inp_file,
+            converters={0: lambda f: datetime.strptime(f, "%Y/%m/%d %H:%M")},
+            header=None,
+            skiprows=8,
+            names=["time", "twl"],
+            usecols=[0, 1],
+        )
 
-    assert len(real_ids_to_dfs) > 0, f"did not find any observations in {config.obs_dir}"
+
+def _load_txt_station(inp_file_st_id, inp_file, beg_time_obs, end_time_obs):
+    logger.info("Start parsing %s ...", inp_file)
+    df = load_obs_dat_file(inp_file)
+    crit = (df["time"] >= beg_time_obs) & (df["time"] <= end_time_obs)
+    df = df.loc[crit, :]
+    logger.debug(df.head())
+    return inp_file_st_id, df
+
+
+def load_station_data_from_txt_dir(station_records, config):
+    """Load observation time series from text files for known stations.
+
+    Args:
+        station_records: Mapping of station IDs to metadata records, built by
+            ``load_station_data_from_obs_dir`` from the station-info file. The
+            station IDs are used to match each observation filename; metadata
+            values are not used by this loader.
+        config: Observation configuration, including the observation directory
+            and requested time range.
+
+    Returns:
+        Mapping of matched station IDs to their observation DataFrames.
+    """
+    real_ids_to_dfs = {}
+
+    input_files = list([f for f in config.obs_dir.iterdir()
+                        if f.is_file() and f.name.endswith(".dat")])
+
+    stid_to_file = {f.name[1:-4]: f for f in input_files}
+
+    selected_stids = set(station_records.keys()) & set(stid_to_file.keys())
+    
+
+    if config.obs_read_n_processes is not None:
+        executor = ProcessPoolExecutor(max_workers=config.obs_read_n_processes,
+                                       mp_context=multiprocessing.get_context("spawn"))
+    else:
+        executor = ThreadPoolExecutor()
+
+    with executor:
+        futures = [executor.submit(_load_txt_station, station_id, stid_to_file[station_id],
+                                   config.beg_time_obs, config.end_time_obs)
+                   for station_id in selected_stids]
+        for completed, future in enumerate(as_completed(futures), start=1):
+            station_id, df = future.result()
+            real_ids_to_dfs[station_id] = df
+            logger.info(
+                "Loaded observation data for %s of %s stations",
+                completed,
+                len(selected_stids),
+            )
+
+    if len(real_ids_to_dfs) == 0:
+        raise ValueError(f"did not find any observations in {config.obs_dir}")
+    
     return real_ids_to_dfs
 
 
