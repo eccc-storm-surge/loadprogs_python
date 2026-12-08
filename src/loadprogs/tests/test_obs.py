@@ -3,6 +3,75 @@ from ..data import obs
 
 import matplotlib.pyplot as plt
 import pandas as pd
+import pytest
+
+from loadprogs.util.configs import parse_config_settings
+
+
+@pytest.mark.parametrize(
+    "option, expected, pool_name",
+    [("", None, "ThreadPoolExecutor"),
+     ("read_n_processes=2\n", 2, "ProcessPoolExecutor")],
+)
+def test_txt_obs_reader_config_and_loader(tmp_path, monkeypatch, option, expected, pool_name):
+    config_file = tmp_path / "loadprogs.cfg"
+    config_file.write_text(
+        f"""[mod]
+datestart_mod=2016010100
+dateend_mod=2016010200
+mod_dir={tmp_path}
+b2b_max_lead_hour=1
+run_freq_hours=1
+[obs]
+datestart_obs=2016010100
+dateend_obs=2016010200
+station_info={tmp_path / 'stations.obs'}
+obs_dir={tmp_path}
+{option}
+[misc]
+"""
+    )
+    (tmp_path / "Xstation.dat").write_text("2016 1 1 0 0 1.5\n2016 1 3 0 0 2.5\n")
+    (tmp_path / "Xother.dat").write_text("2016 1 2 0 0 3.5\n")
+    config = parse_config_settings(config_file)
+    assert config.obs_read_n_processes == expected
+
+    workers = []
+    executor = getattr(obs, pool_name)
+
+    def capture_executor(*args, **kwargs):
+        workers.append(kwargs.get("max_workers"))
+        return executor(*args, **kwargs)
+
+    monkeypatch.setattr(obs, pool_name, capture_executor)
+    data = obs.load_station_data_from_txt_dir({"station": {}, "other": {}}, config)
+    assert workers == [expected]
+    assert data["station"]["twl"].tolist() == [1.5]
+    assert data["other"]["twl"].tolist() == [3.5]
+    if pool_name == "ProcessPoolExecutor":
+        config.beg_time_obs = None
+        with pytest.raises(TypeError):
+            obs.load_station_data_from_txt_dir({"station": {}}, config)
+
+
+@pytest.mark.parametrize("option", ["read_n_processes=0", "read_n_processes=-1",
+                                   "read_n_processes=abc"])
+def test_txt_obs_reader_rejects_invalid_options(tmp_path, option):
+    config_file = tmp_path / "loadprogs.cfg"
+    config_file.write_text(
+        f"""[mod]
+datestart_mod=2016010100
+dateend_mod=2016010200
+mod_dir={tmp_path}
+b2b_max_lead_hour=1
+run_freq_hours=1
+[obs]
+{option}
+[misc]
+"""
+    )
+    with pytest.raises(ValueError):
+        parse_config_settings(config_file)
 
 
 def test_get_tides_and_filter_hourly(test_do_filtering):
