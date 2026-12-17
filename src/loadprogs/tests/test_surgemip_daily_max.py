@@ -11,9 +11,9 @@ def test_daily_max_prepares_ihcantabria(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
     def compute(inputs, outputs):
-        source = inputs["IHCantabria_ERA5"]
-        output = outputs["IHCantabria_ERA5"]
-        assert source.name == output.name == "merged_IHCantabria_ERA5_2013-2018.dat"
+        source = inputs["IHCantabria"]
+        output = outputs["IHCantabria"]
+        assert source.name == output.name == "merged_IHCantabria_2013-2018.dat"
         assert source.parent.name == "SURGEMIP_SURGE"
         assert output.parent.name == "SURGEMIP_SURGE_DAILYMAX"
 
@@ -30,7 +30,7 @@ def test_daily_max_prepares_ihcantabria(tmp_path, monkeypatch):
     monkeypatch.setattr(daily_max, "add_obs_to_mod_data", lambda *args, **kwargs: pd.DataFrame())
     daily_max.main()
 
-    output = tmp_path / "data/loadprogs/SURGEMIP_SURGE_DAILYMAX/merged_IHCantabria_ERA5_2013-2018.dat"
+    output = tmp_path / "data/loadprogs/SURGEMIP_SURGE_DAILYMAX/merged_IHCantabria_2013-2018.dat"
     result = pd.read_csv(output, header=None, dtype={4: str})
     assert result[4].tolist() == ["201601010000", "201601020000"]
     assert result[5].tolist() == [0.4, 0.2]

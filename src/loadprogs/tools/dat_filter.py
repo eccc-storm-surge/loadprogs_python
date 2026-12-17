@@ -4,7 +4,9 @@ filter .dat save it to .dat2
 """
 
 from pathlib import Path
+import argparse
 import csv
+from fnmatch import fnmatch
 import pandas as pd
 import numpy as np
 
@@ -21,7 +23,6 @@ from loadprogs.util.match_io import (
 
 from loadprogs.util import constants
 from typing import cast
-import sys
 
 
 def btw_filter(p1: Path, p_res: Path, data_freq=pd.Timedelta(hours=1)):
@@ -44,7 +45,7 @@ def btw_filter(p1: Path, p_res: Path, data_freq=pd.Timedelta(hours=1)):
         hourly = rows.set_index(COLNAME_TIME)[data_cols].asfreq(freq=data_freq)
 
         for col in data_cols:
-            values = hourly[col].to_numpy(dtype=float)
+            values = hourly[col].to_numpy(dtype=float, copy=True)
             missing = np.isnan(values)
 
             if missing.all():
@@ -89,13 +90,20 @@ def main(search_pattern="merged*.dat"):
 
     cmd dir1 dir2
     """
-    assert len(sys.argv) >= 3
+    parser = argparse.ArgumentParser(description="Filter merged loadprogs files.")
+    parser.add_argument("input_dir", type=Path)
+    parser.add_argument("output_dir", type=Path)
+    parser.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                        help="Skip input filenames matching this pattern; may be repeated.")
+    args = parser.parse_args()
 
-    out_dir = Path(sys.argv[2])
+    out_dir = args.output_dir
     out_dir.mkdir(exist_ok=True, parents=True)
 
-    inp_dir = Path(sys.argv[1])
+    inp_dir = args.input_dir
     for inp in inp_dir.glob(search_pattern):
+        if any(fnmatch(inp.name, pattern) for pattern in args.exclude):
+            continue
         out = out_dir / inp.name
 
         if out.exists():

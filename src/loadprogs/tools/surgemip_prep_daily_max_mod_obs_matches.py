@@ -130,7 +130,8 @@ def main():
         "UND-ANL_GADCIRC-btp": Path("/home/olh001/Python/surgemip/data/loadprogs/SURGEMIP_SURGE/merged_UND-ANL_GADCIRC-btp_2013-2018.dat"),
         "GOOGLE-50KM-PRED.": Path("/home/olh001/Python/surgemip/data/loadprogs/SURGEMIP_SURGE/merged_GOOGLE_50KM_PREDICTIONS_2013-2018.dat"),
         "GTSM": Path("/home/olh001/Python/surgemip/data/loadprogs/SURGEMIP_SURGE/merged_GTSM_2013-2018.dat"),
-        "IHCantabria_ERA5": Path("/home/olh001/Python/surgemip/data/loadprogs/SURGEMIP_SURGE/merged_IHCantabria_ERA5_2013-2018.dat")
+        "IHCantabria": Path("/home/olh001/Python/surgemip/data/loadprogs/SURGEMIP_SURGE/merged_IHCantabria_2013-2018.dat"),
+        "IHCantabria_ADCIRC": Path("/home/olh001/Python/surgemip/data/loadprogs/SURGEMIP_SURGE/merged_IHCantabria_ADCIRC_2013-2018.dat")
     }
 
     jrc_dir = Path("/home/olh001/Python/surgemip/data/model/daily_max/JRC_dailyMaxSurgeLevel")
